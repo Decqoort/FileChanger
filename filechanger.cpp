@@ -13,11 +13,8 @@ FileChanger::FileChanger(QObject *parent)
     , m_timerInterval(0)
     , m_running(false)
     , m_paused(false)
+    , m_timer(nullptr)
 {
-    m_timer = new QTimer(this);
-    m_timer->setSingleShot(false);
-    connect(m_timer, &QTimer::timeout, this, &FileChanger::onTimerTriggered);
-
     moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::started, this, &FileChanger::doChanging);
     connect(this, &FileChanger::startWork, this, &FileChanger::doChanging);
@@ -26,6 +23,10 @@ FileChanger::FileChanger(QObject *parent)
 FileChanger::~FileChanger()
 {
     stopChanging();
+    if (m_timer) {
+        delete m_timer;
+        m_timer = nullptr;
+    }
     m_workerThread.quit();
     m_workerThread.wait();
 }
@@ -69,16 +70,11 @@ void FileChanger::startChanging()
 {
     if (m_running) return;
     m_running = true;
-    m_paused = 0;
+    m_paused = false;
     m_changedFiles.clear();
     m_pendingFiles.clear();
 
     emit statusMessage(tr("Начало обработки..."));
-
-    if (m_timerInterval > 0) {
-        m_timer->start(m_timerInterval);
-        emit statusMessage(tr("Запущен режим по таймеру, запуск через %1 мс").arg(m_timerInterval));
-    }
 
     if (!m_workerThread.isRunning()) {
         m_workerThread.start();
@@ -92,7 +88,9 @@ void FileChanger::stopChanging()
     if (!m_running) return;
     m_running = false;
     m_paused = false;
-    m_timer->stop();
+    if (m_timer) {
+        QMetaObject::invokeMethod(m_timer, "stop", Qt::QueuedConnection);
+    }
     m_waitCondition.wakeAll();
 
     emit statusMessage(tr("Остановка обработки..."));
@@ -123,7 +121,20 @@ void FileChanger::onTimerTriggered()
 
 void FileChanger::doChanging()
 {
-    changeFiles();
+    if (m_timerInterval > 0) {
+            if (!m_timer) {
+                m_timer = new QTimer(this);
+                m_timer->setSingleShot(false);
+                connect(m_timer, &QTimer::timeout, this, &FileChanger::onTimerTriggered);
+            }
+
+            if (!m_timer->isActive()) {
+                m_timer->start(m_timerInterval);
+                emit statusMessage(tr("Запущен режим по таймеру, интервал %1 мс").arg(m_timerInterval));
+            }
+        }
+
+        changeFiles();
 }
 
 void FileChanger::changeFiles()
@@ -163,7 +174,6 @@ void FileChanger::changeFiles()
 
         while (m_paused && m_running) {
             QThread::msleep(100);
-            QCoreApplication::processEvents();
         }
 
         if (!m_running) break;
@@ -185,8 +195,6 @@ void FileChanger::changeFiles()
         int percent = (processed * 100) / files.size();
         emit progressUpdated(percent, fileName.fileName());
         emit fileChanged(fileName.fileName(), success);
-
-        QCoreApplication::processEvents();
     }
 
     emit statusMessage(tr(" Обработано: %1 из %2")
@@ -228,7 +236,6 @@ bool FileChanger::changeFile(const QString &inputPath, const QString &outputPath
     while (!inputFile.atEnd() && m_running) {
         while (m_paused && m_running) {
             QThread::msleep(100);
-            QCoreApplication::processEvents();
         }
 
         if (!m_running) break;
@@ -266,7 +273,6 @@ bool FileChanger::changeFile(const QString &inputPath, const QString &outputPath
             emit progressUpdated(percent, QFileInfo(inputPath).fileName());
             m_progressedTimer.restart();
 
-            QCoreApplication::processEvents();
         }
     }
 
